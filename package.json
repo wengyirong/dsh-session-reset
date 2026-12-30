@@ -1,6 +1,6 @@
 {
   "name": "@wengyirong/dsh-session-reset",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Edit and resend a user message in a DSH session: branch at its previous reply, send the edited text again, and switch to the branch.",
   "license": "MIT",
   "type": "module",
@@ -35,7 +35,7 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": ">=0.3.0-rc.4 <0.5.0-0"
   },
   "dsh": {
     "bundle": {
