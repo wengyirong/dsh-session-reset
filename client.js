@@ -1,24 +1,24 @@
 /**
- * session-rewind client entry: a "修改并重发" action on every durable user
- * message row. It opens an editor prefilled with that message's text; on
- * submit it builds on the harness's own session-fork capability: branch the
- * session at the previous assistant reply of that input, send the edited text
- * as the new branch's prompt, switch the view to the branch, and archive the
- * source session so the branch replaces the current session.
+ * dsh-edit-and-resend client entry: an "编辑" action on every durable user message
+ * row. Clicking it opens an inline editor in place of that message inside the
+ * conversation flow (not a modal); on submit it builds on the harness's own
+ * session-fork capability: branch the session at the previous assistant
+ * reply of that input, send the edited text as the new branch's prompt,
+ * switch the view to the branch, and archive the source session so the
+ * branch replaces the current session.
  *
  * The component asks for nothing beyond the `slots`, `sessions` services and
- * React/ReactDOM (the same modules official client plugins require). The
- * fork-point lookup goes to the harness web server via the same relative-URL
- * resolution official client plugins use (no Origin is sent by the renderer,
- * which the host's loopback admission accepts).
+ * React (the same modules official client plugins require). The fork-point
+ * lookup goes to the harness web server via the same relative-URL resolution
+ * official client plugins use (no Origin is sent by the renderer, which the
+ * host's loopback admission accepts).
  */
 (function () {
   'use strict'
   window.__ModuleLoader__.load({
-    id: '@wengyirong/dsh-session-rewind',
+    id: '@wengyirong/dsh-edit-and-resend',
     factory(require) {
       const React = require('react')
-      const ReactDOM = require('react-dom')
       const h = React.createElement
 
       /**
@@ -57,12 +57,6 @@
         cursor: 'default',
         opacity: 0.4,
       }
-      const NOTICE_STYLE = {
-        paddingLeft: '4px',
-        color: 'var(--dsw-alias-label-tertiary)',
-        fontSize: '13px',
-        lineHeight: '20px',
-      }
 
       /** The pencil glyph shown inside the action button. */
       function EditIcon() {
@@ -85,230 +79,387 @@
         )
       }
 
-      const DIALOG = {
-        overlay: {
-          position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
-          justifyContent: 'center', padding: '24px',
-        },
-        mask: {
-          position: 'absolute', inset: 0, background: 'var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.35))',
-          backdropFilter: 'var(--dsw-mask-blur, blur(2px))',
-        },
-        dialog: {
-          position: 'relative', zIndex: 1, boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
-          width: 'min(560px, 100%)', maxHeight: '100%', overflow: 'hidden', paddingBottom: '24px',
-          border: 0, borderRadius: 'var(--dsw-radius-panel, 16px)',
-          background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1))',
-          boxShadow: 'var(--dsw-elevation-prominent, 0 8px 32px rgba(0, 0, 0, 0.25))',
-          color: 'var(--dsw-alias-label-primary)',
-        },
-        header: {
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
-          padding: '22px 24px 12px',
-        },
-        title: { margin: 0, fontSize: '16px', lineHeight: '24px', fontWeight: 500 },
-        description: {
-          margin: 0, padding: '0 24px', fontSize: '14px', lineHeight: '22px',
-          color: 'var(--dsw-alias-label-primary)',
-        },
-        body: { display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: '20px', padding: '0 24px' },
-        textarea: {
-          boxSizing: 'border-box', width: '100%', minHeight: '132px', resize: 'vertical',
-          padding: '10px 12px', border: '1px solid var(--dsw-alias-border-l2)',
-          borderRadius: 'var(--dsw-radius-sm)', background: 'var(--dsw-alias-bg-layer-1)',
-          color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '14px', lineHeight: '22px',
-        },
-        footer: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', padding: '0 24px' },
-        secondary: {
-          padding: '6px 16px', border: '1px solid var(--dsw-alias-border-l2)',
-          borderRadius: 'var(--dsw-radius-sm)', background: 'transparent',
-          color: 'var(--dsw-alias-label-primary)', fontSize: '14px', lineHeight: '22px', cursor: 'pointer',
-        },
-        primary: {
-          padding: '6px 16px', border: 'none', borderRadius: 'var(--dsw-radius-sm)',
-          background: 'var(--dsw-alias-brand-primary)', color: '#fff',
-          fontSize: '14px', lineHeight: '22px', cursor: 'pointer',
-        },
-        feedback: {
-          margin: '8px 0 0', padding: '0 24px', fontSize: '13px', lineHeight: '20px',
-          color: 'var(--dsw-alias-state-error-primary)',
-        },
+      /** Small circled "i" preceding the inline editor's hint. */
+      function InfoIcon() {
+        return h(
+          'svg',
+          { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('circle', { cx: 8, cy: 8, r: 6.4, stroke: 'currentColor', strokeWidth: 1.2 }),
+          h('path', { d: 'M8 7.3v3.9', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+          h('circle', { cx: 8, cy: 5, r: 0.85, fill: 'currentColor' }),
+        )
+      }
+
+      // ---------------------------------------------------------------------
+      // Shared edit state. The pencil lives in the action row under the
+      // bubble; the inline editor lives in the message-source chain seat above
+      // the bubble. Both are separate slot components, so they talk through
+      // this tiny external store instead of a render-prop chain.
+      // ---------------------------------------------------------------------
+      const EMPTY_EDIT = {
+        sessionId: null,
+        messageId: null,
+        draft: '',
+        pending: false,
+        feedback: null,
+      }
+
+      function createStore(initial) {
+        let value = initial
+        const listeners = new Set()
+        return {
+          getSnapshot: () => value,
+          subscribe: (listener) => {
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+          },
+          set: (next) => {
+            if (next === value) return
+            value = next
+            for (const listener of [...listeners]) listener()
+          },
+        }
+      }
+
+      const editStore = createStore(EMPTY_EDIT)
+
+      /** Subscribe a component to a store snapshot. */
+      function useStoreValue(store) {
+        const [value, setValue] = React.useState(() => store.getSnapshot())
+        React.useEffect(() => {
+          const read = () => setValue(store.getSnapshot())
+          const unsubscribe = store.subscribe(read)
+          read()
+          return unsubscribe
+        }, [store])
+        return value
+      }
+
+      // ---------------------------------------------------------------------
+      // Chat snapshot lookup: the source chain seat hands us the durable
+      // message source object, and the Chat snapshot maps it to the messageId
+      // and text the action row already knows.
+      // ---------------------------------------------------------------------
+      const EMPTY_CHAT_SNAPSHOT = {
+        nodes: new Map(),
+        timeline: { turnOrder: [], turns: new Map() },
+      }
+      const EMPTY_CHAT_SOURCE = {
+        getSnapshot: () => EMPTY_CHAT_SNAPSHOT,
+        subscribe: () => () => {},
+      }
+      const chatSourceByBinding = new WeakMap()
+      const messageIndexBySnapshot = new WeakMap()
+
+      /** Map one durable message source object to its durable messageId. */
+      function messageIdOfSource(snapshot, source) {
+        if (snapshot === null || snapshot === undefined || source === null || source === undefined) return undefined
+        let index = messageIndexBySnapshot.get(snapshot)
+        if (index === undefined) {
+          index = new Map()
+          try {
+            for (const node of snapshot.nodes.values()) {
+              if (node !== null && node !== undefined && node.kind === 'user'
+                && node.data !== null && node.data !== undefined && node.data.source !== undefined) {
+                index.set(node.data.source, node.data.messageId)
+              }
+            }
+          } catch {
+            /* tolerate an unexpected snapshot shape */
+          }
+          messageIndexBySnapshot.set(snapshot, index)
+        }
+        return index.get(source)
+      }
+
+      // ---------------------------------------------------------------------
+      // Inline editor styles. The editor renders inside the user row's
+      // message-source anchor (`[data-slot="conversation.chat.user.before"]`,
+      // display: contents), so :has() lets us hide the original bubble and
+      // action row while editing without touching the host's hashed classes.
+      // ---------------------------------------------------------------------
+      const STYLE_ID = 'dsh-edit-and-resend-inline-style'
+      const INLINE_CSS = `
+.er-inline-editor {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);
+  padding: 12px 16px 10px;
+  border-radius: var(--dsw-radius-xl, 16px);
+  background: var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+}
+:has(> [data-slot="conversation.chat.user.before"] > .er-inline-editor) > :not([data-slot="conversation.chat.user.before"]) {
+  display: none !important;
+}
+.er-inline-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(22px + var(--dsh-content-font-delta, 0px));
+  max-height: 40vh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+  overflow-y: auto;
+}
+.er-inline-error {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-state-error-primary, #d93025);
+}
+.er-inline-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.er-inline-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+}
+.er-inline-hint svg {
+  flex: none;
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.er-inline-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+.er-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease, filter 120ms ease;
+}
+.er-inline-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.er-inline-cancel {
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
+  color: var(--dsw-alias-label-secondary, var(--dsw-alias-label-primary));
+}
+.er-inline-cancel:not(:disabled):hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.07));
+}
+.er-inline-send {
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #1f1f1f));
+  color: var(--dsw-alias-label-primary-foreground, #fff);
+  font-weight: 500;
+}
+.er-inline-send:not(:disabled):hover {
+  filter: brightness(1.08);
+}
+.er-inline-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4d8cff));
+  outline-offset: 2px;
+}
+`
+
+      function ensureInlineStyle() {
+        if (typeof document === 'undefined' || document.head === null) return
+        let style = document.getElementById(STYLE_ID)
+        if (style === null) {
+          style = document.createElement('style')
+          style.id = STYLE_ID
+          document.head.appendChild(style)
+        }
+        if (style.textContent !== INLINE_CSS) style.textContent = INLINE_CSS
       }
 
       /**
-       * The in-page editor for one user input. Rendered as a portal on
-       * document.body so the hover-only action row neither clips nor dims it.
+       * The in-place editor rendered above the user bubble slot. Focus and
+       * grow with the draft; Esc cancels, Ctrl/Cmd+Enter sends.
        */
-      function EditDialog({ draft, pending, feedback, onChange, onCancel, onSubmit }) {
+      function InlineEditor({ draft, pending, feedback, onChange, onCancel, onSubmit }) {
         const textarea = React.useRef(null)
+
+        const resize = () => {
+          const el = textarea.current
+          if (el === null) return
+          el.style.height = 'auto'
+          const max = Math.max(120, Math.round(window.innerHeight * 0.4))
+          el.style.height = Math.min(el.scrollHeight, max) + 'px'
+        }
 
         React.useEffect(() => {
           const el = textarea.current
           if (el === null) return
           el.focus()
           el.setSelectionRange(el.value.length, el.value.length)
+          resize()
         }, [])
+
+        React.useEffect(() => {
+          resize()
+        }, [draft])
 
         const onKeyDown = (event) => {
           if (event.key === 'Escape' && !pending) {
+            event.preventDefault()
             event.stopPropagation()
             onCancel()
+            return
+          }
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            if (!pending && draft.trim() !== '') onSubmit()
           }
         }
 
         const canSend = !pending && draft.trim() !== ''
 
-        return ReactDOM.createPortal(
+        return h(
+          'div',
+          { className: 'er-inline-editor', role: 'group', 'aria-label': '编辑消息' },
+          h('textarea', {
+            ref: textarea,
+            className: 'er-inline-input',
+            'aria-label': '编辑后的消息内容',
+            value: draft,
+            rows: 1,
+            readOnly: pending,
+            onChange: (event) => onChange(event.target.value),
+            onKeyDown,
+          }),
+          feedback === null
+            ? null
+            : h('div', { className: 'er-inline-error', role: 'alert' }, feedback),
           h(
             'div',
-            { style: DIALOG.overlay, role: 'presentation', onKeyDown },
-            h('div', { style: DIALOG.mask, 'aria-hidden': true, onClick: pending ? undefined : onCancel }),
+            { className: 'er-inline-footer' },
             h(
-              'div',
-              {
-                role: 'dialog',
-                'aria-modal': true,
-                'aria-label': '修改并重新发送',
-                style: DIALOG.dialog,
-              },
-              h('div', { style: DIALOG.header },
-                h('h2', { style: DIALOG.title }, '修改并重新发送'),
-              ),
-              h('p', { style: DIALOG.description },
-                '将基于这条输入之前的最后一次回复创建分支，并用修改后的内容重新发送；新分支会替换当前会话（原会话归档）。'),
-              h('div', { style: DIALOG.body },
-                h('textarea', {
-                  ref: textarea,
-                  'aria-label': '修改后的输入',
-                  value: draft,
-                  rows: 6,
-                  disabled: pending,
-                  onChange: (event) => onChange(event.target.value),
-                  style: DIALOG.textarea,
-                }),
-              ),
-              feedback === null ? null : h('p', { role: 'status', style: DIALOG.feedback }, feedback),
-              h('div', { style: Object.assign({}, DIALOG.footer, { marginTop: '20px' }) },
-                h('button', {
-                  type: 'button', disabled: pending, onClick: onCancel,
-                  style: Object.assign({}, DIALOG.secondary, pending ? { opacity: 0.4, cursor: 'default' } : {}),
-                }, '取消'),
-                h('button', {
-                  type: 'button', disabled: !canSend, onClick: onSubmit,
-                  style: Object.assign({}, DIALOG.primary, canSend ? {} : { opacity: 0.4, cursor: 'default' }),
-                }, pending ? '正在创建分支并发送…' : '重新发送'),
-              ),
+              'span',
+              { className: 'er-inline-hint' },
+              h(InfoIcon, null),
+              '编辑后将在此前回复处创建新分支并重新发送，原会话将归档',
+            ),
+            h(
+              'span',
+              { className: 'er-inline-buttons' },
+              h('button', {
+                type: 'button',
+                className: 'er-inline-btn er-inline-cancel',
+                disabled: pending,
+                onClick: onCancel,
+              }, '取消'),
+              h('button', {
+                type: 'button',
+                className: 'er-inline-btn er-inline-send',
+                disabled: !canSend,
+                onClick: onSubmit,
+              }, pending ? '发送中…' : '发送'),
             ),
           ),
-          document.body,
         )
+      }
+
+      /** Used when the harness has no chat hook source for this row. */
+      function useAbsentChat() {
+        return undefined
       }
 
       /**
-       * The per-message edit control. `messageId` comes from the slot owner
-       * (the durable user message row); everything else comes from the slot
-       * injection.
+       * Message-source chain seat: every durable user row elects it, and it
+       * renders the inline editor only for the row whose messageId is being
+       * edited. The chain anchor is display: contents inside the user row, so
+       * the editor lands exactly where the bubble was.
        */
-      function EditAndResend({ messageId, sessionId, forkResend, originalText }) {
-        // A ref guards the whole request -> resend span against a second click
-        // before React re-renders the disabled buttons.
-        const inFlight = React.useRef(false)
-        const pendingState = React.useState(false)
-        const noticeState = React.useState(null)
-        const editingState = React.useState(false)
-        const draftState = React.useState('')
-        const isPending = pendingState[0]
-        const setPending = pendingState[1]
-        const notice = noticeState[0]
-        const setNotice = noticeState[1]
-        const editing = editingState[0]
-        const setEditing = editingState[1]
-        const draft = draftState[0]
-        const setDraft = draftState[1]
-
-        const openEditor = () => {
-          if (inFlight.current) return
-          setNotice(null)
-          setDraft(originalText(sessionId, messageId))
-          setEditing(true)
+      function InlineEditorSeat(props) {
+        const state = useStoreValue(editStore)
+        const useChat = typeof props.useChat === 'function' ? props.useChat : useAbsentChat
+        const messageId = useChat((snapshot) => messageIdOfSource(snapshot, props.source))
+        if (props.kind !== 'user'
+          || state.messageId === null
+          || state.sessionId !== props.sessionId
+          || state.messageId !== messageId) {
+          return null
         }
+        return h(InlineEditor, {
+          draft: state.draft,
+          pending: state.pending,
+          feedback: state.feedback,
+          onChange: props.changeDraft,
+          onCancel: props.cancelEdit,
+          onSubmit: props.submitEdit,
+        })
+      }
 
-        const cancelEdit = () => {
-          if (inFlight.current) return
-          setEditing(false)
+      /**
+       * The per-message edit control in the action row. `messageId` comes from
+       * the slot owner (the durable user message row); the rest comes from
+       * the slot injection.
+       */
+      function EditAction({ messageId, sessionId, beginEdit }) {
+        const state = useStoreValue(editStore)
+        const pending = state.pending
+        return h('button', {
+          type: 'button',
+          disabled: pending,
+          'aria-label': '编辑',
+          title: '编辑',
+          onClick: () => beginEdit(sessionId, messageId),
+          style: pending ? Object.assign({}, BUTTON_STYLE, BUTTON_DISABLED_STYLE) : BUTTON_STYLE,
+        }, h(EditIcon, null))
+      }
+
+      /** Human-readable failure text for a rejected fork/resend. */
+      function failureText(error) {
+        const message = String(error?.message ?? '')
+        if (message.indexOf('resend-failed:') === 0) {
+          return '已创建分支，但发送失败（' + message.slice('resend-failed:'.length) + '）；请在新会话输入框手动发送。'
         }
-
-        const submitEdit = () => {
-          if (inFlight.current) return
-          if (draft.trim() === '') return
-          const text = draft
-          inFlight.current = true
-          setPending(true)
-          setNotice(null)
-          Promise.resolve()
-            .then(() => forkResend(sessionId, messageId, text))
-            .then(() => {
-              setEditing(false)
-              setNotice('已在新分支中重新发送')
-            })
-            .catch((error) => {
-              const message = String(error?.message ?? '')
-              if (message.indexOf('resend-failed:') === 0) {
-                setNotice('已创建分支，但发送失败（' + message.slice('resend-failed:'.length) + '）；请在新会话输入框手动发送。')
-              } else if (message.includes('fork-unavailable')) {
-                setNotice('这条输入之前没有可用的回复，无法基于它创建分支')
-              } else if (message.includes('message-not-found')) {
-                setNotice('该消息已不在当前会话中，请刷新后重试')
-              } else if (message.includes('not-a-user-message')) {
-                setNotice('只能修改用户自己发送的消息')
-              } else if (message.includes('session-not-found')) {
-                setNotice('会话不存在或已关闭，请刷新后重试')
-              } else if (message.includes('not-trusted')) {
-                setNotice('请求来源未被允许')
-              } else {
-                setNotice('创建分支并重发失败，请稍后重试')
-              }
-            })
-            .then(() => {
-              inFlight.current = false
-              setPending(false)
-            })
-        }
-
-        return h(
-          React.Fragment,
-          null,
-          h('button', {
-            type: 'button',
-            disabled: isPending,
-            'aria-label': '修改并重发（基于上一个回复创建分支）',
-            title: '修改并重发（基于上一个回复创建分支）',
-            'aria-haspopup': 'dialog',
-            onClick: openEditor,
-            style: isPending ? Object.assign({}, BUTTON_STYLE, BUTTON_DISABLED_STYLE) : BUTTON_STYLE,
-          }, h(EditIcon, null)),
-          notice === null ? null : h('span', { role: 'status', style: NOTICE_STYLE }, notice),
-          editing
-            ? h(EditDialog, {
-              draft,
-              pending: isPending,
-              feedback: notice,
-              onChange: setDraft,
-              onCancel: cancelEdit,
-              onSubmit: submitEdit,
-            })
-            : null,
-        )
+        if (message.includes('fork-unavailable')) return '这条输入之前没有可用的回复，无法基于它创建分支'
+        if (message.includes('message-not-found')) return '该消息已不在当前会话中，请刷新后重试'
+        if (message.includes('not-a-user-message')) return '只能修改用户自己发送的消息'
+        if (message.includes('session-not-found')) return '会话不存在或已关闭，请刷新后重试'
+        if (message.includes('not-trusted')) return '请求来源未被允许'
+        return '创建分支并重发失败，请稍后重试'
       }
 
       function apply(ctx) {
+        ensureInlineStyle()
         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
         const clientService = (name) => {
           try { return ctx.get?.(name) ?? ctx[name] } catch { return undefined }
         }
 
         const requestForkPoint = (sessionId, messageId) => fetch(
-          resolveRequestUrl('/plugins/session-rewind/fork-point?sessionId=' + encodeURIComponent(sessionId)
+          resolveRequestUrl('/plugins/dsh-edit-and-resend/fork-point?sessionId=' + encodeURIComponent(sessionId)
             + '&messageId=' + encodeURIComponent(messageId)),
           { credentials: 'same-origin' },
         ).then((response) => {
@@ -348,11 +499,11 @@
           // so the branch visibly takes its place in the sidebar.
           const uiWorkspace = clientService('uiWorkspace')
           if (uiWorkspace !== undefined && typeof uiWorkspace.openSession === 'function') {
-            try { uiWorkspace.openSession(childId) } catch (error) { console.warn('[session-rewind] open forked session failed:', error) }
+            try { uiWorkspace.openSession(childId) } catch (error) { console.warn('[edit-and-resend] open forked session failed:', error) }
           }
           const workspaces = clientService('workspaces')
           if (workspaces !== undefined && typeof workspaces.archiveSession === 'function') {
-            try { await workspaces.archiveSession(sessionId) } catch (error) { console.warn('[session-rewind] archive source session failed:', error) }
+            try { await workspaces.archiveSession(sessionId) } catch (error) { console.warn('[edit-and-resend] archive source session failed:', error) }
           }
           // The opened view retains the child on its own after a beat.
           await sleep(1200)
@@ -380,18 +531,101 @@
           return ''
         }
 
+        /** Live Chat snapshot source for one Session; stable per Session binding. */
+        const chatSourceOf = (sessionId) => {
+          try {
+            const binding = ctx.sessions?.binding?.(sessionId)
+            if (binding === undefined || binding === null) return EMPTY_CHAT_SOURCE
+            const cached = chatSourceByBinding.get(binding)
+            if (cached !== undefined) return cached
+            const uiConversation = clientService('uiConversation')
+            if (uiConversation === undefined || uiConversation === null) return EMPTY_CHAT_SOURCE
+            const target = uiConversation.binding(binding).target('chat')
+            if (target === undefined || target === null) return EMPTY_CHAT_SOURCE
+            const source = {
+              getSnapshot: () => target.getSnapshot() ?? EMPTY_CHAT_SNAPSHOT,
+              subscribe: (listener) => target.subscribe(listener),
+            }
+            chatSourceByBinding.set(binding, source)
+            return source
+          } catch {
+            return EMPTY_CHAT_SOURCE
+          }
+        }
+
+        const beginEdit = (sessionId, messageId) => {
+          const current = editStore.getSnapshot()
+          if (current.pending) return
+          editStore.set({
+            sessionId,
+            messageId,
+            draft: originalText(sessionId, messageId),
+            pending: false,
+            feedback: null,
+          })
+        }
+
+        const cancelEdit = () => {
+          if (editStore.getSnapshot().pending) return
+          editStore.set(EMPTY_EDIT)
+        }
+
+        const changeDraft = (text) => {
+          const current = editStore.getSnapshot()
+          if (current.pending || current.messageId === null || current.draft === text) return
+          editStore.set(Object.assign({}, current, { draft: text, feedback: null }))
+        }
+
+        const submitEdit = () => {
+          const current = editStore.getSnapshot()
+          if (current.pending || current.sessionId === null || current.messageId === null) return
+          const text = current.draft
+          if (text.trim() === '') return
+          const { sessionId, messageId } = current
+          editStore.set(Object.assign({}, current, { pending: true, feedback: null }))
+          Promise.resolve()
+            .then(() => forkResend(sessionId, messageId, text))
+            .then(() => {
+              const now = editStore.getSnapshot()
+              if (now.sessionId === sessionId && now.messageId === messageId) editStore.set(EMPTY_EDIT)
+            })
+            .catch((error) => {
+              const now = editStore.getSnapshot()
+              if (now.sessionId !== sessionId || now.messageId !== messageId) return
+              editStore.set(Object.assign({}, now, { pending: false, feedback: failureText(error) }))
+            })
+        }
+
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register(
           {
             name: 'conversation.chat.user-actions',
-            id: 'session-rewind',
+            id: 'edit-and-resend',
             order: 20,
             inject: (sessionId) => ({
               sessionId,
-              forkResend,
-              originalText,
+              beginEdit,
             }),
           },
-          EditAndResend,
+          EditAction,
+        ))
+
+        ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register(
+          {
+            name: 'conversation.chat.user.before',
+            id: 'edit-and-resend-inline-editor',
+            priority: 30,
+            // A chain entry must route: claim durable user rows and decline
+            // every other row kind.
+            select: (owner) => (owner !== null && owner !== undefined && owner.kind === 'user' ? owner : null),
+            inject: (sessionId) => ({
+              sessionId,
+              changeDraft,
+              cancelEdit,
+              submitEdit,
+              hooks: { chat: chatSourceOf(sessionId) },
+            }),
+          },
+          InlineEditorSeat,
         ))
       }
 

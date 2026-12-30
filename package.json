@@ -1,20 +1,20 @@
 {
-  "name": "@wengyirong/dsh-session-rewind",
-  "version": "1.1.0",
+  "name": "@wengyirong/dsh-edit-and-resend",
+  "version": "1.3.0",
   "description": "Edit and resend a user message in a DSH session: branch at its previous reply, send the edited text again, and switch to the branch.",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wengyirong/dsh-session-rewind.git"
+    "url": "git+https://github.com/wengyirong/dsh-edit-and-resend.git"
   },
-  "homepage": "https://github.com/wengyirong/dsh-session-rewind#readme",
+  "homepage": "https://github.com/wengyirong/dsh-edit-and-resend#readme",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
-    "rewind",
     "edit",
     "resend",
+    "inline-edit",
     "session",
     "fork"
   ],

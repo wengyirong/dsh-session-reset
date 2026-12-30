@@ -1,5 +1,5 @@
 /**
- * session-rewind host entry: find the fork point for editing a historical
+ * edit-and-resend host entry: find the fork point for editing a historical
  * user input.
  *
  * The plugin now builds on the harness's own session-fork capability: the
@@ -8,13 +8,14 @@
  * `sessions.fork` client API, sends the edited text as a new prompt in the
  * fork child, and then archives the source session so the branch replaces it.
  *
- * Route: GET /plugins/session-rewind/fork-point?sessionId=…&messageId=…
+ * Route: GET /plugins/dsh-edit-and-resend/fork-point?sessionId=…&messageId=…
  * returns `{ ok, atSeq, targetSeq }`; nothing is mutated on the host.
  */
 
-const ROUTE_PATH = '/plugins/session-rewind/fork-point'
-/** Routes registered by earlier iterations of this bundle in this process. */
+const ROUTE_PATH = '/plugins/dsh-edit-and-resend/fork-point'
+/** Routes registered by earlier iterations or the previous plugin name in this process. */
 const LEGACY_ROUTE_PATHS = [
+  '/plugins/session-rewind/fork-point',
   '/plugins/session-rewind/reset',
   '/plugins/session-rewind/resend',
   '/plugins/session-rewind/edit-resend',
@@ -201,6 +202,6 @@ export function apply(ctx) {
           }
         },
       })
-    }, 'session-rewind: fork-point route')
+    }, 'edit-and-resend: fork-point route')
   })
 }
