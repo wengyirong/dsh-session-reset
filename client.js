@@ -360,6 +360,13 @@
 [${FLOW_MARK_ATTR}="1"] [class*="inheritedHistoryRow"] {
   display: none !important;
 }
+/* A fork cut inside a turn is closed by a synthetic turn/end {kind:'forked'}
+   and would render as an empty completed-turn group ("已完成，用时 x 秒") at
+   the seam. Hide groups that hold the inherited-history divider and nothing
+   but turn chrome (process disclosure / turn tail). */
+[${FLOW_MARK_ATTR}="1"] [data-chat-group-key]:has([data-chat-flow-kind="inherited-history"]):not(:has([data-chat-flow-kind]:not([data-chat-flow-kind="turn-process"]):not([data-chat-flow-kind="turn-tail"]):not([data-chat-flow-kind="inherited-history"]))) {
+  display: none !important;
+}
 `
 
       function ensureInlineStyle() {
@@ -438,7 +445,7 @@
               'span',
               { className: 'dsr-inline-hint' },
               h(InfoIcon, null),
-              '编辑后将在此前回复处创建新分支并重新发送，原会话将归档',
+              '编辑后将保留此前的对话创建新分支并重新发送，原会话将归档',
             ),
             h(
               'span',
@@ -502,13 +509,23 @@
         const button = React.useRef(null)
         // In a branch this plugin created, mark its chat flow so the seeded
         // "inherited history" divider stays out of the reset conversation.
+        // `data-chat-flow` sits both on every group's content box and on the
+        // whole-scroll column that also holds the seeded divider group, so
+        // climb to the outermost one.
         React.useEffect(() => {
           if (!isResetBranch(sessionId)) return undefined
           const el = button.current
-          const flow = el !== null && el !== undefined && typeof el.closest === 'function'
+          let flow = el !== null && el !== undefined && typeof el.closest === 'function'
             ? el.closest('[data-chat-flow]')
             : null
           if (flow === null || flow === undefined) return undefined
+          while (flow.parentElement !== null && flow.parentElement !== undefined) {
+            const outer = typeof flow.parentElement.closest === 'function'
+              ? flow.parentElement.closest('[data-chat-flow]')
+              : null
+            if (outer === null || outer === undefined) break
+            flow = outer
+          }
           markResetFlow(flow)
           return () => unmarkResetFlow(flow)
         }, [sessionId])

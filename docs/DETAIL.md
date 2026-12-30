@@ -11,11 +11,11 @@
 ## 原理
 
 1. **找分叉点（宿主路由）**：`GET /plugins/dsh-session-reset/fork-point?sessionId=…&messageId=…`
-   宿主在完整会话日志中找到这条 `user/message`（要求 `source.kind === 'user'`），向前找最近一条 `assistant/message`（surfaceOp=append），返回它的 seq 作为 `atSeq`（即「对应输入的上一个返回」）。若这条输入之前没有任何助手回复（首条输入），则回退到输入前一条事件的 seq。
-2. **拉分支**：客户端调用 `ctx.sessions.fork({ sessionId, atSeq, increaseTitle: false })`（内置 fork Remote）。新会话继承到边界为止的全部事件，宿主在切点处补齐 fork 收尾（`session/end-seed {inherited:true}`、合成的 `step/end`、`turn/end`）。分叉点之后的原输入、过程与回答都不在分支里。
+   宿主在完整会话日志中找到这条 `user/message`（要求 `source.kind === 'user'`），向前找到开启该轮对话的 `turn/start`，返回它前一条事件的 seq 作为 `atSeq`。这样切点落在**完整已结束的轮次之后**，而不是某个 `assistant/message` 上：宿主 `buildForkSeed` 只在切点仍处于未结束的轮次内时才补合成收尾（`step/end`、`turn/end {kind:'forked'}`），切在轮次开始之前就不会产生合成轮次，也就不会在接缝处多出一条空的「已完成，用时 x 秒」。若 `turn/start` 前面没有任何事件（会话第一条就是该轮），返回 `fork-unavailable`；找不到 `turn/start` 时回退到最近的 `turn/end`，再回退到输入的前一条事件。
+2. **拉分支**：客户端调用 `ctx.sessions.fork({ sessionId, atSeq, increaseTitle: false })`（内置 fork Remote）。新会话继承切点为止的全部事件（完整轮次 + 轮次之间的会话级事件，如模型选择），宿主只在切点后追加 `session/end-seed {inherited:true}` 标记，不再产生合成的轮次收尾。分叉点之后的原输入、过程与回答都不在分支里。
 3. **重发**：客户端用 `ctx.sessions.retain(childId, …)` 取得分支的 Session 绑定，调用 `binding.session.prompt([{ type: 'text', text }], 'queue')` 发送修改后的文本——宿主按普通输入路径注入 runtime-context 并开始新一轮。
 4. **覆盖当前会话**：`ctx.uiWorkspace.openSession(childId)` 把主视图切到分支；`ctx.workspaces.archiveSession(sessionId)` 归档原会话，它在侧栏中被隐藏，位置由分支接替。原会话仍可从归档中手动恢复（内置归档，不是物理删除）。
-5. **隐藏继承分隔线**：新建分支的 id 记入 `localStorage`（键 `dsh-session-reset:forked-sessions`）；该分支的聊天流容器会带上 `data-dsh-session-reset="1"` 标记，CSS 据此隐藏 Chat 的 `inheritedHistoryRow`（「以上为继承的历史消息」分隔线）。只有本插件创建的分支会被标记，其他 fork 会话的分隔线不受影响。
+5. **隐藏继承分隔线**：新建分支的 id 记入 `localStorage`（键 `dsh-session-reset:forked-sessions`）；该分支的聊天流容器会带上 `data-dsh-session-reset="1"` 标记。注意 `data-chat-flow` 同时出现在每个分组的内容盒和整个滚动列上，插件必须沿 `closest` 找到**最外层**的流容器再打标，否则分隔线所在分组不在标记范围内。CSS 据此隐藏 Chat 的 `inheritedHistoryRow`（「以上为继承的历史消息」分隔线）；并额外隐藏「含继承分隔线、且除轮次自带控件（`turn-process` / `turn-tail` / `inherited-history`）外没有其他可见内容」的轮次分组，用来兜底旧版本已生成的分支里残留的空合成轮次（那条「已完成，用时 x 秒」）。只有本插件创建的分支会被标记，其他 fork 会话的分隔线不受影响。
 
 之前的「原地 surface replace / 裁剪事件窗口」实现已移除，不再改写任何会话日志。
 
@@ -28,9 +28,9 @@
 ## 局限
 
 - 分支是一个新的 Session（内置 fork 的语义）；「覆盖当前会话」= 切到分支 + 归档原会话，旧会话仍在归档里而不是被物理删除。
-- 分支仍是内置 fork 产生的种子会话；插件只在本插件创建的分支里隐藏「以上为继承的历史消息」分隔线（依赖 `localStorage` 记录的分支 id，清掉站点存储后分隔线会恢复），其他分叉会话仍按内置行为显示。
+- 分支仍是内置 fork 产生的种子会话；插件只在本插件创建的分支里隐藏「以上为继承的历史消息」分隔线（依赖 `localStorage` 记录的分支 id，清掉站点存储后分隔线会恢复），其他分叉会话仍按内置行为显示。旧版本创建、已带有空合成轮次的分支会被额外的分组隐藏规则一并清掉。
 - 只能编辑**用户自己发送的消息**的文本块（图片、附件不保留）。
 - 分支继承的标题取自分叉点之前最后一次标题事件；若原会话的标题是在该回复之后才由 LLM 生成的，分支可能显示较早的标题。
-- 首条输入之前没有「上一个返回」时，以输入前一条事件为切点分叉。
+- 切点取在「开启被编辑输入那一轮的 `turn/start` 之前」，因此该轮之前的轮次与轮次之间的会话级事件会保留；若该 `turn/start` 前没有任何事件（会话第一条就是这一轮且无前导事件），路由返回 `fork-unavailable`。
 - 分发/发送失败时编辑框内会显示原因；若分支已建但发送失败，可去新会话输入框手动发送。
 - 界面文案为中文；插件元数据标题/描述有 zh/en locale。

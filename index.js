@@ -96,12 +96,15 @@ function requireLoopback(req, res) {
 
 /**
  * Locate the user input carrying `messageId` in the session log and return the
- * seq of the assistant reply immediately preceding it — "对应输入的上一个返回".
- * That reply is the inclusive fork boundary; everything after it (the edited
- * input, its turn scaffolding and its answer) is left behind in the source.
+ * seq the fork should inherit through: everything up to, but not including,
+ * the turn that contains the edited input.
  *
- * When no prior assistant reply exists (the input opens the conversation),
- * the last event before the input is used instead.
+ * The harness closes the inherited prefix's open tail with synthetic
+ * `step/end` + `turn/end {kind:'forked'}` events. Cutting at an assistant
+ * message (mid-turn) would therefore turn the inherited cut turn into a
+ * synthetic closed turn — rendered as an extra "已完成，用时 x 秒" header at
+ * the seam. Cutting right before the edited input's `turn/start` keeps the
+ * inherited prefix on completed turns only, so no synthetic closer is added.
  *
  * @returns `{ atSeq, targetSeq }`; throws an Error carrying `.code`.
  */
@@ -126,11 +129,23 @@ function findForkPoint(session, messageId) {
     error.code = 'not-user-message'
     throw error
   }
+  // The turn/start that opened the edited input's turn; inherit what came
+  // before it (complete turns plus session-level events in between). Nothing
+  // before the very first turn/start means there is no history to branch
+  // from, and cutting inside the turn would leave an open tail behind.
   for (let i = index - 1; i >= 0; i--) {
-    const event = events[i]
-    if (event.type === 'assistant/message' && event.surfaceOp === 'append') {
-      return { atSeq: event.seq, targetSeq: target.seq }
+    if (events[i].type !== 'turn/start') continue
+    if (i === 0) {
+      const error = new Error('nothing exists before this message to fork from')
+      error.code = 'fork-unavailable'
+      throw error
     }
+    return { atSeq: events[i - 1].seq, targetSeq: target.seq }
+  }
+  // No turn boundary to anchor on: fall back to the nearest closed turn, then
+  // to the event immediately before the input.
+  for (let i = index - 1; i >= 0; i--) {
+    if (events[i].type === 'turn/end') return { atSeq: events[i].seq, targetSeq: target.seq }
   }
   if (index === 0) {
     const error = new Error('nothing exists before this message to fork from')
