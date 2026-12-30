@@ -1,3 +1,3 @@
 - insert:
-    - id: dsh-edit-and-resend
-      name: '@wengyirong/dsh-edit-and-resend'
+    - id: dsh-session-reset
+      name: '@wengyirong/dsh-session-reset'

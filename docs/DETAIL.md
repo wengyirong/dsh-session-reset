@@ -1,4 +1,4 @@
-# 编辑并重发（基于会话分支，dsh-edit-and-resend）
+# 编辑并重发（基于会话分支，dsh-session-reset）
 
 在每条**用户消息**的操作行加一个铅笔按钮（悬停提示「编辑」）。点击后**不弹对话框**：这条消息的气泡在会话区域里就地变成行内编辑框，预填这条消息的文字，底部一行提示「编辑后将在此前回复处创建新分支并重新发送，原会话将归档」，右侧是「取消」与「发送」。修改后点「发送」，插件直接调用 DeepSeek Harness 自带的**会话分支（fork）**能力：
 
@@ -10,11 +10,12 @@
 
 ## 原理
 
-1. **找分叉点（宿主路由）**：`GET /plugins/dsh-edit-and-resend/fork-point?sessionId=…&messageId=…`
+1. **找分叉点（宿主路由）**：`GET /plugins/dsh-session-reset/fork-point?sessionId=…&messageId=…`
    宿主在完整会话日志中找到这条 `user/message`（要求 `source.kind === 'user'`），向前找最近一条 `assistant/message`（surfaceOp=append），返回它的 seq 作为 `atSeq`（即「对应输入的上一个返回」）。若这条输入之前没有任何助手回复（首条输入），则回退到输入前一条事件的 seq。
 2. **拉分支**：客户端调用 `ctx.sessions.fork({ sessionId, atSeq, increaseTitle: false })`（内置 fork Remote）。新会话继承到边界为止的全部事件，宿主在切点处补齐 fork 收尾（`session/end-seed {inherited:true}`、合成的 `step/end`、`turn/end`）。分叉点之后的原输入、过程与回答都不在分支里。
 3. **重发**：客户端用 `ctx.sessions.retain(childId, …)` 取得分支的 Session 绑定，调用 `binding.session.prompt([{ type: 'text', text }], 'queue')` 发送修改后的文本——宿主按普通输入路径注入 runtime-context 并开始新一轮。
 4. **覆盖当前会话**：`ctx.uiWorkspace.openSession(childId)` 把主视图切到分支；`ctx.workspaces.archiveSession(sessionId)` 归档原会话，它在侧栏中被隐藏，位置由分支接替。原会话仍可从归档中手动恢复（内置归档，不是物理删除）。
+5. **隐藏继承分隔线**：新建分支的 id 记入 `localStorage`（键 `dsh-session-reset:forked-sessions`）；该分支的聊天流容器会带上 `data-dsh-session-reset="1"` 标记，CSS 据此隐藏 Chat 的 `inheritedHistoryRow`（「以上为继承的历史消息」分隔线）。只有本插件创建的分支会被标记，其他 fork 会话的分隔线不受影响。
 
 之前的「原地 surface replace / 裁剪事件窗口」实现已移除，不再改写任何会话日志。
 
@@ -22,11 +23,12 @@
 
 1. 悬停在某条用户消息上，点操作行里的铅笔图标（提示「编辑」）。
 2. 原消息气泡就地换成行内编辑框，直接修改文本。「取消」或 Esc 关闭编辑框并恢复原气泡；Ctrl/Cmd+Enter 等同「发送」。
-3. 点「发送」。当前视图会切换到分支：上方是继承的历史（有「以上为继承的历史消息」分隔线），接着是修改后的输入与新的回复。
+3. 点「发送」。当前视图会切换到分支：上方是继承的历史，接着是修改后的输入与新的回复；分支自带的「以上为继承的历史消息」分隔线会被插件隐藏，读起来仍是同一段连续对话。
 
 ## 局限
 
 - 分支是一个新的 Session（内置 fork 的语义）；「覆盖当前会话」= 切到分支 + 归档原会话，旧会话仍在归档里而不是被物理删除。
+- 分支仍是内置 fork 产生的种子会话；插件只在本插件创建的分支里隐藏「以上为继承的历史消息」分隔线（依赖 `localStorage` 记录的分支 id，清掉站点存储后分隔线会恢复），其他分叉会话仍按内置行为显示。
 - 只能编辑**用户自己发送的消息**的文本块（图片、附件不保留）。
 - 分支继承的标题取自分叉点之前最后一次标题事件；若原会话的标题是在该回复之后才由 LLM 生成的，分支可能显示较早的标题。
 - 首条输入之前没有「上一个返回」时，以输入前一条事件为切点分叉。

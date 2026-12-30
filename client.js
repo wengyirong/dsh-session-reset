@@ -1,5 +1,5 @@
 /**
- * dsh-edit-and-resend client entry: an "编辑" action on every durable user message
+ * dsh-session-reset client entry: an "编辑" action on every durable user message
  * row. Clicking it opens an inline editor in place of that message inside the
  * conversation flow (not a modal); on submit it builds on the harness's own
  * session-fork capability: branch the session at the previous assistant
@@ -16,7 +16,7 @@
 (function () {
   'use strict'
   window.__ModuleLoader__.load({
-    id: '@wengyirong/dsh-edit-and-resend',
+    id: '@wengyirong/dsh-session-reset',
     factory(require) {
       const React = require('react')
       const h = React.createElement
@@ -123,6 +123,72 @@
 
       const editStore = createStore(EMPTY_EDIT)
 
+      // ---------------------------------------------------------------------
+      // Session-reset branches. The harness marks a forked session as seeded
+      // and Chat draws an "inherited history above" divider at the fork
+      // boundary. For a reset, that inherited prefix is simply the earlier
+      // part of the same conversation, so hide the divider in branches this
+      // plugin created (other forks keep the harness default). The list of
+      // created child session ids lives in localStorage so the divider stays
+      // hidden after a reload; branches are marked through the chat flow
+      // element holding their rows, never through host-owned class names.
+      // ---------------------------------------------------------------------
+      const FORKED_STORAGE_KEY = 'dsh-session-reset:forked-sessions'
+      const FLOW_MARK_ATTR = 'data-dsh-session-reset'
+      const forkedInMemory = new Set()
+
+      function readForkedIds() {
+        try {
+          const raw = globalThis.localStorage?.getItem(FORKED_STORAGE_KEY)
+          if (raw === null || raw === undefined) return []
+          const parsed = JSON.parse(raw)
+          return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : []
+        } catch {
+          return []
+        }
+      }
+
+      function isResetBranch(sessionId) {
+        if (typeof sessionId !== 'string' || sessionId === '') return false
+        if (forkedInMemory.has(sessionId)) return true
+        return readForkedIds().includes(sessionId)
+      }
+
+      function rememberResetBranch(childId) {
+        if (typeof childId !== 'string' || childId === '') return
+        forkedInMemory.add(childId)
+        try {
+          const ids = readForkedIds()
+          if (ids.includes(childId)) return
+          ids.push(childId)
+          globalThis.localStorage?.setItem(FORKED_STORAGE_KEY, JSON.stringify(ids.slice(-200)))
+        } catch {
+          /* storage unavailable: the in-memory set still covers this page */
+        }
+      }
+
+      // Several user rows can share one chat flow (and virtualized rows mount
+      // and unmount as they scroll); count the live marks per flow element.
+      const flowMarks = new WeakMap()
+
+      function markResetFlow(flow) {
+        const count = flowMarks.get(flow) ?? 0
+        flowMarks.set(flow, count + 1)
+        if (count === 0) {
+          try { flow.setAttribute(FLOW_MARK_ATTR, '1') } catch { /* detached node */ }
+        }
+      }
+
+      function unmarkResetFlow(flow) {
+        const count = flowMarks.get(flow) ?? 0
+        if (count <= 1) {
+          flowMarks.delete(flow)
+          try { flow.removeAttribute(FLOW_MARK_ATTR) } catch { /* detached node */ }
+        } else {
+          flowMarks.set(flow, count - 1)
+        }
+      }
+
       /** Subscribe a component to a store snapshot. */
       function useStoreValue(store) {
         const [value, setValue] = React.useState(() => store.getSnapshot())
@@ -178,9 +244,9 @@
       // display: contents), so :has() lets us hide the original bubble and
       // action row while editing without touching the host's hashed classes.
       // ---------------------------------------------------------------------
-      const STYLE_ID = 'dsh-edit-and-resend-inline-style'
+      const STYLE_ID = 'dsh-session-reset-inline-style'
       const INLINE_CSS = `
-.er-inline-editor {
+.dsr-inline-editor {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -194,10 +260,10 @@
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
 }
-:has(> [data-slot="conversation.chat.user.before"] > .er-inline-editor) > :not([data-slot="conversation.chat.user.before"]) {
+:has(> [data-slot="conversation.chat.user.before"] > .dsr-inline-editor) > :not([data-slot="conversation.chat.user.before"]) {
   display: none !important;
 }
-.er-inline-input {
+.dsr-inline-input {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -216,20 +282,20 @@
   resize: none;
   overflow-y: auto;
 }
-.er-inline-error {
+.dsr-inline-error {
   margin: 0;
   font-size: 13px;
   line-height: 20px;
   color: var(--dsw-alias-state-error-primary, #d93025);
 }
-.er-inline-footer {
+.dsr-inline-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
-.er-inline-hint {
+.dsr-inline-hint {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -238,20 +304,20 @@
   font-size: 13px;
   line-height: 20px;
 }
-.er-inline-hint svg {
+.dsr-inline-hint svg {
   flex: none;
   display: block;
   width: 14px;
   height: 14px;
 }
-.er-inline-buttons {
+.dsr-inline-buttons {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex: none;
   margin-left: auto;
 }
-.er-inline-btn {
+.dsr-inline-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -265,28 +331,34 @@
   cursor: pointer;
   transition: background-color 120ms ease, opacity 120ms ease, filter 120ms ease;
 }
-.er-inline-btn:disabled {
+.dsr-inline-btn:disabled {
   cursor: default;
   opacity: 0.45;
 }
-.er-inline-cancel {
+.dsr-inline-cancel {
   background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.04));
   color: var(--dsw-alias-label-secondary, var(--dsw-alias-label-primary));
 }
-.er-inline-cancel:not(:disabled):hover {
+.dsr-inline-cancel:not(:disabled):hover {
   background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.07));
 }
-.er-inline-send {
+.dsr-inline-send {
   background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #1f1f1f));
   color: var(--dsw-alias-label-primary-foreground, #fff);
   font-weight: 500;
 }
-.er-inline-send:not(:disabled):hover {
+.dsr-inline-send:not(:disabled):hover {
   filter: brightness(1.08);
 }
-.er-inline-btn:focus-visible {
+.dsr-inline-btn:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4d8cff));
   outline-offset: 2px;
+}
+/* Hide the harness "inherited history above" divider only inside chat flows
+   belonging to a branch this plugin created (marked by EditAction). The
+   class attribute carries the CSS-module local name plus a build hash. */
+[${FLOW_MARK_ATTR}="1"] [class*="inheritedHistoryRow"] {
+  display: none !important;
 }
 `
 
@@ -345,10 +417,10 @@
 
         return h(
           'div',
-          { className: 'er-inline-editor', role: 'group', 'aria-label': '编辑消息' },
+          { className: 'dsr-inline-editor', role: 'group', 'aria-label': '编辑消息' },
           h('textarea', {
             ref: textarea,
-            className: 'er-inline-input',
+            className: 'dsr-inline-input',
             'aria-label': '编辑后的消息内容',
             value: draft,
             rows: 1,
@@ -358,28 +430,28 @@
           }),
           feedback === null
             ? null
-            : h('div', { className: 'er-inline-error', role: 'alert' }, feedback),
+            : h('div', { className: 'dsr-inline-error', role: 'alert' }, feedback),
           h(
             'div',
-            { className: 'er-inline-footer' },
+            { className: 'dsr-inline-footer' },
             h(
               'span',
-              { className: 'er-inline-hint' },
+              { className: 'dsr-inline-hint' },
               h(InfoIcon, null),
               '编辑后将在此前回复处创建新分支并重新发送，原会话将归档',
             ),
             h(
               'span',
-              { className: 'er-inline-buttons' },
+              { className: 'dsr-inline-buttons' },
               h('button', {
                 type: 'button',
-                className: 'er-inline-btn er-inline-cancel',
+                className: 'dsr-inline-btn dsr-inline-cancel',
                 disabled: pending,
                 onClick: onCancel,
               }, '取消'),
               h('button', {
                 type: 'button',
-                className: 'er-inline-btn er-inline-send',
+                className: 'dsr-inline-btn dsr-inline-send',
                 disabled: !canSend,
                 onClick: onSubmit,
               }, pending ? '发送中…' : '发送'),
@@ -427,7 +499,21 @@
       function EditAction({ messageId, sessionId, beginEdit }) {
         const state = useStoreValue(editStore)
         const pending = state.pending
+        const button = React.useRef(null)
+        // In a branch this plugin created, mark its chat flow so the seeded
+        // "inherited history" divider stays out of the reset conversation.
+        React.useEffect(() => {
+          if (!isResetBranch(sessionId)) return undefined
+          const el = button.current
+          const flow = el !== null && el !== undefined && typeof el.closest === 'function'
+            ? el.closest('[data-chat-flow]')
+            : null
+          if (flow === null || flow === undefined) return undefined
+          markResetFlow(flow)
+          return () => unmarkResetFlow(flow)
+        }, [sessionId])
         return h('button', {
+          ref: button,
           type: 'button',
           disabled: pending,
           'aria-label': '编辑',
@@ -459,7 +545,7 @@
         }
 
         const requestForkPoint = (sessionId, messageId) => fetch(
-          resolveRequestUrl('/plugins/dsh-edit-and-resend/fork-point?sessionId=' + encodeURIComponent(sessionId)
+          resolveRequestUrl('/plugins/dsh-session-reset/fork-point?sessionId=' + encodeURIComponent(sessionId)
             + '&messageId=' + encodeURIComponent(messageId)),
           { credentials: 'same-origin' },
         ).then((response) => {
@@ -482,6 +568,9 @@
           const point = await requestForkPoint(sessionId, messageId)
           if (typeof point?.atSeq !== 'number') throw new Error('fork-unavailable')
           const childId = await ctx.sessions.fork({ sessionId, atSeq: point.atSeq, increaseTitle: false })
+          // Record the child before anything opens it, so its chat view
+          // already knows to hide the inherited-history divider on mount.
+          rememberResetBranch(childId)
           let reference
           try {
             reference = ctx.sessions.retain(childId, { source: 'controllerOperation' })
@@ -499,11 +588,11 @@
           // so the branch visibly takes its place in the sidebar.
           const uiWorkspace = clientService('uiWorkspace')
           if (uiWorkspace !== undefined && typeof uiWorkspace.openSession === 'function') {
-            try { uiWorkspace.openSession(childId) } catch (error) { console.warn('[edit-and-resend] open forked session failed:', error) }
+            try { uiWorkspace.openSession(childId) } catch (error) { console.warn('[session-reset] open forked session failed:', error) }
           }
           const workspaces = clientService('workspaces')
           if (workspaces !== undefined && typeof workspaces.archiveSession === 'function') {
-            try { await workspaces.archiveSession(sessionId) } catch (error) { console.warn('[edit-and-resend] archive source session failed:', error) }
+            try { await workspaces.archiveSession(sessionId) } catch (error) { console.warn('[session-reset] archive source session failed:', error) }
           }
           // The opened view retains the child on its own after a beat.
           await sleep(1200)
@@ -599,7 +688,7 @@
         ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register(
           {
             name: 'conversation.chat.user-actions',
-            id: 'edit-and-resend',
+            id: 'session-reset',
             order: 20,
             inject: (sessionId) => ({
               sessionId,
@@ -612,7 +701,7 @@
         ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register(
           {
             name: 'conversation.chat.user.before',
-            id: 'edit-and-resend-inline-editor',
+            id: 'session-reset-inline-editor',
             priority: 30,
             // A chain entry must route: claim durable user rows and decline
             // every other row kind.

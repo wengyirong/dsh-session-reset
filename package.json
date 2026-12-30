@@ -1,14 +1,14 @@
 {
-  "name": "@wengyirong/dsh-edit-and-resend",
-  "version": "1.3.0",
+  "name": "@wengyirong/dsh-session-reset",
+  "version": "1.4.0",
   "description": "Edit and resend a user message in a DSH session: branch at its previous reply, send the edited text again, and switch to the branch.",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wengyirong/dsh-edit-and-resend.git"
+    "url": "git+https://github.com/wengyirong/dsh-session-reset.git"
   },
-  "homepage": "https://github.com/wengyirong/dsh-edit-and-resend#readme",
+  "homepage": "https://github.com/wengyirong/dsh-session-reset#readme",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
