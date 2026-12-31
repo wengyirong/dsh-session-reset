@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Edit and resend via session branch",
+    "title": "Session reset",
     "description": "Edit a user message: branch at its previous reply, resend the edited text, and let the branch replace the current session.",
     "detail": "docs/DETAIL.md"
   }
