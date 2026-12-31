@@ -445,7 +445,7 @@
               'span',
               { className: 'dsr-inline-hint' },
               h(InfoIcon, null),
-              '编辑后将保留此前的对话创建新分支并重新发送，原会话将归档',
+              '编辑后将保留此前的对话并重发；后续轮次改动的文件会回退，原会话归档',
             ),
             h(
               'span',
@@ -546,6 +546,7 @@
         if (message.indexOf('resend-failed:') === 0) {
           return '已创建分支，但发送失败（' + message.slice('resend-failed:'.length) + '）；请在新会话输入框手动发送。'
         }
+        if (message.includes('rollback')) return '文件回退失败，未发送修改后的消息，请稍后重试'
         if (message.includes('fork-unavailable')) return '这条输入之前没有可用的回复，无法基于它创建分支'
         if (message.includes('message-not-found')) return '该消息已不在当前会话中，请刷新后重试'
         if (message.includes('not-a-user-message')) return '只能修改用户自己发送的消息'
@@ -576,15 +577,58 @@
         })
 
         /**
+         * Ask the host to restore the files changed by the discarded turns to
+         * their fork-point state. Called after the fork exists (so the child
+         * can be linked to the source lineage) and before the edited text is
+         * sent.
+         */
+        const requestRollback = (sessionId, messageId, childId) => fetch(
+          resolveRequestUrl('/plugins/dsh-session-reset/rollback'),
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId, messageId, childId }),
+          },
+        ).then((response) => {
+          if (!response.ok) {
+            return response.json().catch(() => ({})).then((payload) => {
+              throw new Error(payload?.error ?? `rollback failed (${response.status})`)
+            })
+          }
+          return response.json()
+        })
+
+        /**
          * Build on the harness's own fork capability: branch the session at
-         * the previous assistant reply of the edited input, send the edited
-         * text as the new branch's prompt, switch to the branch, and archive
-         * the source so the branch replaces the current session.
+         * the previous assistant reply of the edited input, restore files
+         * changed by the discarded turns, send the edited text as the new
+         * branch's prompt, switch to the branch, and archive the source so the
+         * branch replaces the current session.
          */
         const forkResend = async (sessionId, messageId, text) => {
           const point = await requestForkPoint(sessionId, messageId)
           if (typeof point?.atSeq !== 'number') throw new Error('fork-unavailable')
           const childId = await ctx.sessions.fork({ sessionId, atSeq: point.atSeq, increaseTitle: false })
+          // Restore files modified by the edited turn and everything after it
+          // before the new branch sends its first prompt.
+          let rollback
+          try {
+            rollback = await requestRollback(sessionId, messageId, childId)
+          } catch (error) {
+            try {
+              const workspaces = clientService('workspaces')
+              if (workspaces !== undefined && typeof workspaces.archiveSession === 'function') {
+                await workspaces.archiveSession(childId)
+              }
+            } catch { /* cleanup of the unused branch is best effort */ }
+            throw error?.message === 'rollback-failed' || String(error?.message ?? '').includes('rollback')
+              ? new Error('rollback-failed')
+              : error
+          }
+          if (Array.isArray(rollback?.failed) && rollback.failed.length > 0) {
+            console.warn('[session-reset] some files could not be rolled back:', rollback.failed)
+          }
           // Record the child before anything opens it, so its chat view
           // already knows to hide the inherited-history divider on mount.
           rememberResetBranch(childId)
