@@ -1,6 +1,6 @@
 {
   "name": "@wengyirong/dsh-session-reset",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Edit and resend a user message in a DSH session: branch at its previous reply, roll back files changed by the discarded turns, send the edited text again, and switch to the branch.",
   "license": "MIT",
   "type": "module",

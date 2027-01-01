@@ -12,7 +12,7 @@
 ## 原理
 
 1. **找分叉点（宿主路由）**：`GET /plugins/dsh-session-reset/fork-point?sessionId=…&messageId=…`
-   宿主在完整会话日志中找到这条 `user/message`（要求 `source.kind === 'user'`），向前找到开启该轮对话的 `turn/start`，返回它前一条事件的 seq 作为 `atSeq`。这样切点落在**完整已结束的轮次之后**，而不是某个 `assistant/message` 上：宿主 `buildForkSeed` 只在切点仍处于未结束的轮次内时才补合成收尾（`step/end`、`turn/end {kind:'forked'}`），切在轮次开始之前就不会产生合成轮次，也就不会在接缝处多出一条空的「已完成，用时 x 秒」。若 `turn/start` 前面没有任何事件（会话第一条就是该轮），返回 `fork-unavailable`；找不到 `turn/start` 时回退到最近的 `turn/end`，再回退到输入的前一条事件。
+   宿主在完整会话日志中找到这条 `user/message`（要求 `source.kind === 'user'`），向前找到开启该轮对话的 `turn/start`，再从其前一条事件向前跳过所有「开启新工作」的事件（`turn/start`、`step/start`、`agent/inbox/spliced`、`user/message`），停在最近一个已结束轮次的 `turn/end` 或会话级事件上，返回它的 seq 作为 `atSeq`。这样切点落在**完整已结束的轮次之后**：既不会像切在轮内那样让宿主 `buildForkSeed` 补合成收尾（`step/end`、`turn/end {kind:'forked'}`，在接缝处多出一条空的「已完成，用时 x 秒」），也不会把排队中的输入事件（`agent/inbox/spliced`）带进新分支——否则新分支一启动就会把继承的排队消息当成待发送消息自动重发，表现为「点一次重发却发送多次」。若前面没有任何已落定的事件（例如会话第一条就是该轮、或之前只有排队事件），返回 `fork-unavailable`；找不到 `turn/start` 时回退到输入的前一条非队列事件。
 2. **拉分支**：客户端调用 `ctx.sessions.fork({ sessionId, atSeq, increaseTitle: false })`（内置 fork Remote）。新会话继承切点为止的全部事件（完整轮次 + 轮次之间的会话级事件，如模型选择），宿主只在切点后追加 `session/end-seed {inherited:true}` 标记，不再产生合成的轮次收尾。分叉点之后的原输入、过程与回答都不在分支里。
 3. **回退文件**：客户端在 fork 成功后调用宿主 `POST /plugins/dsh-session-reset/rollback`（`{ sessionId, messageId, childId }`），宿主按同一分叉点把被丢弃轮次改过的文件恢复到 `atSeq` 时的内容：
    - **文件工具**：宿主监听 `tools/pre-execute` 与 `fs/write-intent` / `fs/edit-intent` / `fs/delete-intent`，在每轮首次修改某个路径前把整文件内容（或「不存在」）存入 `$DSH_HOME/session-reset/`（`blobs/` 按 SHA-1 内容寻址，`sessions/<sessionId>.json` 按轮次记录）。回退时对每条路径取 `seq > atSeq` 中最早的一条 pre-image：原本不存在的文件删除，原本存在的文件仅在当前字节不同时写回。
@@ -40,6 +40,6 @@
 - 分支成功后若「发送」失败，文件已经回退完毕，编辑框会提示去新会话手动发送。
 - 只能编辑**用户自己发送的消息**的文本块（图片、附件不保留）。
 - 分支继承的标题取自分叉点之前最后一次标题事件；若原会话的标题是在该回复之后才由 LLM 生成的，分支可能显示较早的标题。
-- 切点取在「开启被编辑输入那一轮的 `turn/start` 之前」，因此该轮之前的轮次与轮次之间的会话级事件会保留；若该 `turn/start` 前没有任何事件（会话第一条就是这一轮且无前导事件），路由返回 `fork-unavailable`。
+- 切点取在「开启被编辑输入那一轮的 `turn/start` 之前，并越过尾部所有排队输入/步骤/消息事件后停在已结束轮次或会话级事件上」：该轮之前的轮次与会话级事件保留，但不会继承 `agent/inbox/spliced` 等排队输入，避免新分支自动重发旧消息；若前面没有已落定事件，路由返回 `fork-unavailable`。
 - 分发/发送失败时编辑框内会显示原因；若分支已建但发送失败，可去新会话输入框手动发送。
 - 界面文案为中文；插件元数据标题/描述有 zh/en locale。

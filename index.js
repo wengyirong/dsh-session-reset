@@ -151,9 +151,29 @@ function readJsonBody(req, limit = 64 * 1024) {
 }
 
 /**
+ * Whether one event can never be the last event of an inherited fork prefix:
+ * turn/step starts, queued-input splices, user messages and fork seed
+ * boundaries (`session/end-seed`) all belong to activity that opens or
+ * resumes work past a clean cut. Inheriting a queued input
+ * (`agent/inbox/spliced`) is especially harmful: the child agent wakes up with
+ * that message still pending in its inbox and sends it by itself, so one
+ * resend ends up delivering the old input again and again.
+ */
+function unsettledBoundary(event) {
+  return event.type === 'turn/start' || event.type === 'step/start'
+    || event.type === 'agent/inbox/spliced' || event.type === 'user/message'
+    || event.type === 'session/end-seed'
+}
+
+/**
  * Locate the user input carrying `messageId` in the session log and return the
- * seq the fork should inherit through: everything up to, but not including,
- * the turn that contains the edited input.
+ * seq the fork should inherit through: the settled boundary before the turn
+ * that contains the edited input. Everything from that turn on is discarded;
+ * the cut walks back from the turn/start past any trailing unsettled events
+ * (queued-input splices, end-seed markers, step starts, user messages, earlier
+ * turn starts) until it rests on a completed `turn/end` or a session-level
+ * event. Nothing settled before the edited turn means there is no history to
+ * branch from.
  *
  * @returns `{ atSeq, targetSeq }`; throws an Error carrying `.code`.
  */
@@ -178,30 +198,18 @@ function findForkPoint(session, messageId) {
     error.code = 'not-user-message'
     throw error
   }
-  // The turn/start that opened the edited input's turn; inherit what came
-  // before it (complete turns plus session-level events in between). Nothing
-  // before the very first turn/start means there is no history to branch
-  // from, and cutting inside the turn would leave an open tail behind.
-  for (let i = index - 1; i >= 0; i--) {
-    if (events[i].type !== 'turn/start') continue
-    if (i === 0) {
-      const error = new Error('nothing exists before this message to fork from')
-      error.code = 'fork-unavailable'
-      throw error
-    }
-    return { atSeq: events[i - 1].seq, targetSeq: target.seq }
-  }
-  // No turn boundary to anchor on: fall back to the nearest closed turn, then
-  // to the event immediately before the input.
-  for (let i = index - 1; i >= 0; i--) {
-    if (events[i].type === 'turn/end') return { atSeq: events[i].seq, targetSeq: target.seq }
-  }
-  if (index === 0) {
+  // The turn/start that admitted the edited input (the nearest one at or
+  // before it). Everything from there on is dropped.
+  let turnStart = index
+  while (turnStart >= 0 && events[turnStart].type !== 'turn/start') turnStart--
+  let cut = (turnStart >= 0 ? turnStart : index) - 1
+  while (cut >= 0 && unsettledBoundary(events[cut])) cut--
+  if (cut < 0) {
     const error = new Error('nothing exists before this message to fork from')
     error.code = 'fork-unavailable'
     throw error
   }
-  return { atSeq: events[index - 1].seq, targetSeq: target.seq }
+  return { atSeq: events[cut].seq, targetSeq: target.seq }
 }
 
 /** Send the shared error mapping for fork-point failures. */
